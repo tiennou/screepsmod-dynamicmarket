@@ -24,10 +24,13 @@ const customConfig = {
     /** Commodity buy prices markup */
     commodityMarkup: 1.25,
 
+    /** Lab compound / boost buy prices markup */
+    compoundMarkup: 1.25,
+
     /** Base minerals sell/buy price ratio */
     marketPriceRatio: 2.0,
 
-    /** Set base (buy) prices, used to calculate commodities and sell orders */
+    /** Set base (buy) prices, used to calculate commodities, lab compounds, and sell orders */
     // Loosely based on shard2 on 2026-6-8
     basePrices: {
         H: 500,
@@ -102,16 +105,68 @@ const commodities = {
 }
 
 /**
+ * Lab compounds (boosts). Each reaction is 1:1 — one unit of each reagent → one unit of product.
+ * @see https://docs.screeps.com/resources.html
+ * @type {Record<string, { [resourceType: string]: number }>}
+ */
+const compounds = {
+    // Base compounds
+    OH: { H: 1, O: 1 },
+    ZK: { Z: 1, K: 1 },
+    UL: { U: 1, L: 1 },
+    G: { ZK: 1, UL: 1 },
+    // Tier 1
+    UH: { U: 1, H: 1 },
+    UO: { U: 1, O: 1 },
+    KH: { K: 1, H: 1 },
+    KO: { K: 1, O: 1 },
+    LH: { L: 1, H: 1 },
+    LO: { L: 1, O: 1 },
+    ZH: { Z: 1, H: 1 },
+    ZO: { Z: 1, O: 1 },
+    GH: { G: 1, H: 1 },
+    GO: { G: 1, O: 1 },
+    // Tier 2
+    UH2O: { UH: 1, OH: 1 },
+    UHO2: { UO: 1, OH: 1 },
+    KH2O: { KH: 1, OH: 1 },
+    KHO2: { KO: 1, OH: 1 },
+    LH2O: { LH: 1, OH: 1 },
+    LHO2: { LO: 1, OH: 1 },
+    ZH2O: { ZH: 1, OH: 1 },
+    ZHO2: { ZO: 1, OH: 1 },
+    GH2O: { GH: 1, OH: 1 },
+    GHO2: { GO: 1, OH: 1 },
+    // Tier 3
+    XUH2O: { UH2O: 1, X: 1 },
+    XUHO2: { UHO2: 1, X: 1 },
+    XKH2O: { KH2O: 1, X: 1 },
+    XKHO2: { KHO2: 1, X: 1 },
+    XLH2O: { LH2O: 1, X: 1 },
+    XLHO2: { LHO2: 1, X: 1 },
+    XZH2O: { ZH2O: 1, X: 1 },
+    XZHO2: { ZHO2: 1, X: 1 },
+    XGH2O: { GH2O: 1, X: 1 },
+    XGHO2: { GHO2: 1, X: 1 },
+}
+
+/**
  * @param {Record<string, number>} basePrices
  * @param {number} marketPriceRatio
+ * @param {Record<string, number>} buyPrices
  * @returns {Record<string, number>}
  */
-function setSellPrices(basePrices, marketPriceRatio) {
+function setSellPrices(basePrices, marketPriceRatio, buyPrices) {
     /** @type {Record<string, number>} */
     let sellPrices = {};
     for (let res in baseMinerals) {
         if (!basePrices[res]) { continue; }
         sellPrices[res] = basePrices[res] * marketPriceRatio;
+    }
+    // Lab compounds: sell at buy price × market ratio (same spread as base minerals)
+    for (let compound in compounds) {
+        if (!buyPrices[compound]) { continue; }
+        sellPrices[compound] = buyPrices[compound] * marketPriceRatio;
     }
     return sellPrices;
 }
@@ -130,40 +185,45 @@ function setBuyPrices(basePrices) {
     // Loop thru commodities to set their prices based on ingredient cost
     for (let commodity in commodities) {
         if (buyPrices[commodity] == undefined) {
-            buyPrices[commodity] = getCommoditiesPrice(commodity, basePrices, buyPrices);
+            buyPrices[commodity] = getRecipePrice(commodity, commodities, basePrices, buyPrices, customConfig.commodityMarkup);
+        }
+    }
+    // Loop thru lab compounds / boosts the same way
+    for (let compound in compounds) {
+        if (buyPrices[compound] == undefined) {
+            buyPrices[compound] = getRecipePrice(compound, compounds, basePrices, buyPrices, customConfig.compoundMarkup);
         }
     }
     return buyPrices;
 }
 
 /**
- * @param {string} commodity
+ * Recursively price a product from its recipe ingredients.
+ * @param {string} product
+ * @param {Record<string, { [resourceType: string]: number }>} recipes
  * @param {Record<string, number>} basePrices
  * @param {Record<string, number>} buyPrices
+ * @param {number} markup
+ * @returns {number}
  */
-function getCommoditiesPrice(commodity, basePrices, buyPrices) {
-    // If we already have it return it otherwise loop thru ingredients
-    if (buyPrices[commodity]) return buyPrices[commodity];
-    if (buyPrices[commodity] == undefined) { buyPrices[commodity] = 0; }
-    for (let ingredient in commodities[commodity]) {
+function getRecipePrice(product, recipes, basePrices, buyPrices, markup) {
+    if (buyPrices[product]) return buyPrices[product];
+    buyPrices[product] = 0;
+    for (let ingredient in recipes[product]) {
+        const amount = recipes[product][ingredient];
         if (buyPrices[ingredient]) {
-            buyPrices[commodity] += (buyPrices[ingredient] * commodities[commodity][ingredient]);
-        } else {
-            buyPrices[ingredient] = 0;
-            if (!basePrices[ingredient]) { continue; }
-            // If the ingredient is a commodity, get its price based on ingredients
-            if (commodities[ingredient]) {
-                buyPrices[commodity] += (getCommoditiesPrice(ingredient, basePrices, buyPrices) * commodity[ingredient]);
-            } else {
-                buyPrices[commodity] += (basePrices[ingredient] * commodity[ingredient]);
-            }
+            buyPrices[product] += buyPrices[ingredient] * amount;
+        } else if (recipes[ingredient]) {
+            buyPrices[product] += getRecipePrice(ingredient, recipes, basePrices, buyPrices, markup) * amount;
+        } else if (basePrices[ingredient]) {
+            buyPrices[product] += basePrices[ingredient] * amount;
         }
     }
-    buyPrices[commodity] *= customConfig.commodityMarkup;
-    return buyPrices[commodity];
+    buyPrices[product] *= markup;
+    return buyPrices[product];
 }
 
-customConfig.sellPrices = setSellPrices(customConfig.basePrices, customConfig.marketPriceRatio);
 customConfig.buyPrices = setBuyPrices(customConfig.basePrices);
+customConfig.sellPrices = setSellPrices(customConfig.basePrices, customConfig.marketPriceRatio, customConfig.buyPrices);
 
 module.exports = { settings: customConfig }
